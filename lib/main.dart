@@ -190,11 +190,8 @@ class _HomePageState extends State<HomePage> {
     final targetFolder = folderId!;
     setState(() => busy = true);
     try {
-      final selected = await FilePicker.platform.pickFiles(
-        allowMultiple: true,
-        withData: false,
-      );
-      if (selected == null || !mounted || requestedSession != session) return;
+      final selected = await FilePicker.pickFiles(allowMultiple: true);
+      if (selected == null || selected.isEmpty || !mounted || requestedSession != session) return;
       // Another device might have uploaded since our last local sync.
       await syncDriveIndex(expectedSession: requestedSession);
       if (!mounted || requestedSession != session) return;
@@ -203,7 +200,7 @@ class _HomePageState extends State<HomePage> {
       final backupGroup = trimmedGroup.isEmpty
           ? 'Chưa phân nhóm'
           : trimmedGroup.substring(0, trimmedGroup.length > 120 ? 120 : trimmedGroup.length);
-      for (final picked in selected.files) {
+      for (final picked in selected) {
         if (!mounted || requestedSession != session) return;
         final pickedPath = picked.path;
         if (pickedPath == null) { inaccessible++; continue; }

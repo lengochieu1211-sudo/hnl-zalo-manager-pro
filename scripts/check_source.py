@@ -12,7 +12,7 @@ checks={
  'refresh Google token headers per request': 'await googleAccount.authHeaders' in source,
  'drive reindex before backup': 'await syncDriveIndex(expectedSession: requestedSession);' in source,
  'session checked after picker': 'requestedSession != session' in source,
- 'picker locked before opening': source.index('setState(() => busy = true);', source.index('Future<void> pickAndBackup')) < source.index('FilePicker.platform.pickFiles', source.index('Future<void> pickAndBackup')),
+ 'picker locked before opening': source.index('setState(() => busy = true);', source.index('Future<void> pickAndBackup')) < source.index('FilePicker.pickFiles', source.index('Future<void> pickAndBackup')),
  'remote MD5 checksum compared': 'created.md5Checksum' in source and 'localMd5' in source,
  'inaccessible paths explicitly reported': 'inaccessible++' in source and 'không thể truy cập' in source,
  'Android app Auto Backup disabled': "app.set('{' + ns + '}allowBackup', 'false')" in (base/'scripts/prepare_android.py').read_text(),
