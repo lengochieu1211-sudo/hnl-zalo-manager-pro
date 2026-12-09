@@ -1,0 +1,74 @@
+name: HNL Zalo Android APK TEST
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: hnl-zalo-android-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  android-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Android platform (does not overwrite source)
+        run: flutter create --platforms=android --org=vn.hnl --project-name=hnl_zalo_manager .
+      - name: Configure Android Internet access and app title
+        run: python3 scripts/prepare_android.py
+      - name: Verify source invariants and Android patch
+        run: |
+          python3 scripts/check_source.py
+          python3 scripts/test_prepare_android.py
+          python3 scripts/test_backup_contract.py
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Analyze
+        run: flutter analyze
+      - name: Test
+        run: flutter test
+      - name: Build debug APK (test only; OAuth still requires Android SHA-1)
+        env:
+          HNL_GOOGLE_WEB_CLIENT_ID: ${{ vars.HNL_GOOGLE_WEB_CLIENT_ID }}
+        run: flutter build apk --debug --dart-define=HNL_GOOGLE_WEB_CLIENT_ID="$HNL_GOOGLE_WEB_CLIENT_ID"
+      - name: Record APK SHA-256
+        env:
+          HNL_GOOGLE_WEB_CLIENT_ID: ${{ vars.HNL_GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          cd build/app/outputs/flutter-apk
+          sha256sum app-debug.apk > SHA256SUMS.txt
+          echo "HEAD=${GITHUB_SHA}" > BUILD-METADATA.txt
+          echo "RUN=${GITHUB_RUN_ID}" >> BUILD-METADATA.txt
+          if [ -n "$HNL_GOOGLE_WEB_CLIENT_ID" ]; then
+            echo "APK=UNVERIFIED_DEBUG_TEST; OAUTH_ID_CONFIGURED; ANDROID_SHA1_NOT_RUNTIME_TESTED" >> BUILD-METADATA.txt
+          else
+            echo "APK=UNVERIFIED_DEBUG_TEST; GOOGLE_OAUTH_NOT_CONFIGURED" >> BUILD-METADATA.txt
+          fi
+          if [ -f "$HOME/.android/debug.keystore" ]; then
+            keytool -list -v -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android -keypass android \
+              | grep -E 'SHA1:|SHA256:' > DEBUG-SIGNING-FINGERPRINTS.txt
+          else
+            echo 'DEBUG_KEYSTORE_NOT_FOUND' > DEBUG-SIGNING-FINGERPRINTS.txt
+          fi
+      - name: Upload test APK and hashes
+        uses: actions/upload-artifact@v4
+        with:
+          name: HNL-Zalo-Android-Debug-TEST
+          path: |
+            build/app/outputs/flutter-apk/app-debug.apk
+            build/app/outputs/flutter-apk/SHA256SUMS.txt
+            build/app/outputs/flutter-apk/BUILD-METADATA.txt
+            build/app/outputs/flutter-apk/DEBUG-SIGNING-FINGERPRINTS.txt
+          if-no-files-found: error
+          retention-days: 14

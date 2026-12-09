@@ -1,0 +1,10 @@
+# Standalone analyzer config: Flutter create must not introduce flutter_lints
+# unless it is deliberately added to pubspec.yaml. The Dart analyzer still
+# checks type safety, resolution, null safety, and syntax.
+analyzer:
+  errors:
+    dead_code: error
+    unused_import: error
+linter:
+  rules:
+    avoid_print: true
