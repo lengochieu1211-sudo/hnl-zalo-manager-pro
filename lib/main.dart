@@ -361,7 +361,10 @@ class _HomePageState extends State<HomePage> {
     try {
       // Share the file path, not an in-memory byte array: large videos stay stream-friendly.
       // User chooses Save to Files, another storage provider, or a receiving app.
-      await Share.shareXFiles([XFile(exported.path)], sharePositionOrigin: origin);
+      await SharePlus.instance.share(ShareParams(
+        files: [XFile(exported.path)],
+        sharePositionOrigin: origin,
+      ));
     } catch (_) {
       if (mounted) setState(() => status = 'Không mở được bảng chia sẻ file. File đã xác minh vẫn được giữ trong HNL.');
     }

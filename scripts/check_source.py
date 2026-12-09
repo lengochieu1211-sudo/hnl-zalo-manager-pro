@@ -8,7 +8,7 @@ checks={
  'hash verification restore': "digest.toString() != record['sha256']" in source,
  'partial restore cleanup': 'await temporaryFile.delete()' in source,
  'no complete file before verification': 'SHA-256 verification failed' in source and 'await temporaryFile.rename(' in source,
- 'export verified files via system share sheet': 'Share.shareXFiles([XFile(exported.path)]' in source,
+ 'export verified files via system share sheet': 'SharePlus.instance.share(ShareParams(' in source,
  'refresh Google token headers per request': 'await googleAccount.authHeaders' in source,
  'drive reindex before backup': 'await syncDriveIndex(expectedSession: requestedSession);' in source,
  'session checked after picker': 'requestedSession != session' in source,
