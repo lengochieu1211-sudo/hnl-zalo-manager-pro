@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:file_picker/file_picker.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/drive/v3.dart' as drive;
@@ -402,7 +403,7 @@ class _HomePageState extends State<HomePage> {
         ),
       ],
       const SizedBox(height: 8), TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Tìm theo tên file hoặc nhóm', border: OutlineInputBorder()), onChanged: (value) => setState(() => filter = value.toLowerCase().trim())),
-      const SizedBox(height: 8), DropdownButtonFormField<String>(key: ValueKey('${groupFilter ?? ''}:${records.map((r) => r['group']).toSet().join('|')}'), value: records.any((r) => r['group'] == groupFilter) ? groupFilter : '', decoration: const InputDecoration(labelText: 'Lọc nhóm / công trình', border: OutlineInputBorder()), items: [const DropdownMenuItem(value: '', child: Text('Tất cả nhóm')), ...records.map((r) => r['group'].toString()).toSet().map((g) => DropdownMenuItem(value: g, child: Text(g)))], onChanged: (v) => setState(() => groupFilter = v == '' ? null : v)),
+      const SizedBox(height: 8), DropdownButtonFormField<String>(key: ValueKey('${groupFilter ?? ''}:${records.map((r) => r['group']).toSet().join('|')}'), initialValue: records.any((r) => r['group'] == groupFilter) ? groupFilter : '', decoration: const InputDecoration(labelText: 'Lọc nhóm / công trình', border: OutlineInputBorder()), items: [const DropdownMenuItem(value: '', child: Text('Tất cả nhóm')), ...records.map((r) => r['group'].toString()).toSet().map((g) => DropdownMenuItem(value: g, child: Text(g)))], onChanged: (v) => setState(() => groupFilter = v == '' ? null : v)),
       if (busy) const LinearProgressIndicator(),
       SizedBox(height: 320, child: Builder(builder: (context) {
         final visible = records.where((r) => (groupFilter == null || r['group'] == groupFilter) && ('${r['name']} ${r['group']}'.toLowerCase().contains(filter))).toList().reversed.toList();
