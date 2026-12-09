@@ -190,8 +190,8 @@ class _HomePageState extends State<HomePage> {
     final targetFolder = folderId!;
     setState(() => busy = true);
     try {
-      final selected = await FilePicker.pickFiles(allowMultiple: true);
-      if (selected == null || selected.isEmpty || !mounted || requestedSession != session) return;
+      final selected = await FilePicker.pickFiles();
+      if (selected.isEmpty || !mounted || requestedSession != session) return;
       // Another device might have uploaded since our last local sync.
       await syncDriveIndex(expectedSession: requestedSession);
       if (!mounted || requestedSession != session) return;
