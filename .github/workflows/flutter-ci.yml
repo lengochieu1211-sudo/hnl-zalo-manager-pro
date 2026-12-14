@@ -33,13 +33,16 @@ jobs:
       - name: Generate Android platform (does not overwrite source)
         run: flutter create --platforms=android --org=vn.hnl --project-name=hnl_zalo_manager .
       - name: Configure Android Internet access and app title
-        run: python3 scripts/prepare_android.py
+        run: |
+          python3 scripts/prepare_android.py
+          python3 scripts/prepare_zalo_share.py
       - name: Verify source invariants and Android patch
         run: |
           python3 scripts/check_source.py
           python3 scripts/test_prepare_android.py
           python3 scripts/test_backup_contract.py
           python3 scripts/test_verify_apk_identity.py
+          python3 scripts/test_zalo_share.py
       - name: Install dependencies
         run: flutter pub get
       - name: Analyze

@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:file_picker/file_picker.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/drive/v3.dart' as drive;
 import 'package:http/http.dart' as http;
@@ -92,11 +93,101 @@ class _HomePageState extends State<HomePage> {
   String? groupFilter;
   File? lastRestoredFile; // Last verified file, available to export via the system share sheet.
 
+  static const _shareChannel = MethodChannel('hnl.zalo/share_inbox');
+  List<Map<String, dynamic>> shareInbox = [];
+  final selectedShareIds = <String>{};
+  String inboxNotice = 'Chưa nhận dữ liệu chia sẻ.';
+
+  @override
+  void initState() {
+    super.initState();
+    if (Platform.isAndroid) {
+      _shareChannel.setMethodCallHandler((call) async {
+        if (call.method == 'changed') await refreshInbox();
+      });
+      refreshInbox();
+    }
+  }
+
+  Future<void> refreshInbox() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final result = await _shareChannel.invokeMapMethod<String, dynamic>('list');
+      final rawItems = result?['items'];
+      final items = <Map<String, dynamic>>[];
+      if (rawItems is List) {
+        for (final raw in rawItems) {
+          if (raw is Map && raw['id'] is String && raw['name'] is String &&
+              raw['path'] is String && raw['size'] is int) {
+            items.add(Map<String, dynamic>.from(raw));
+          }
+        }
+      }
+      if (mounted) setState(() {
+        shareInbox = items;
+        selectedShareIds.retainAll(items.map((item) => item['id'] as String).toSet());
+        inboxNotice = result?['notice'] as String? ?? 'Hộp tiếp nhận đã cập nhật.';
+      });
+    } catch (_) {
+      if (mounted) setState(() => inboxNotice = 'Không đọc được hộp tiếp nhận; hãy thử làm mới.');
+    }
+  }
+
+  Future<void> backupShared() async {
+    if (busy || !connected || account == null || selectedShareIds.isEmpty) return;
+    final snapshot = shareInbox.where((item) => selectedShareIds.contains(item['id'])).toList();
+    if (snapshot.isEmpty) return;
+    final chosenGroup = group.trim();
+    final targetEmail = account!.email;
+    final requestedSession = session;
+    if (chosenGroup.isEmpty || chosenGroup == 'Chưa phân nhóm' || chosenGroup.length > 120) {
+      setState(() => status = 'Nhập tên nhóm Zalo (tối đa 120 ký tự) trước khi sao lưu dữ liệu chia sẻ.');
+      return;
+    }
+    final approved = await showDialog<bool>(context: context, builder: (dialogContext) => AlertDialog(
+      title: const Text('Xác nhận sao lưu dữ liệu chia sẻ'),
+      content: Text('${snapshot.length} mục • Nhóm: $chosenGroup\nTài khoản: $targetEmail\n'
+          'Chỉ sao lưu nội dung đã chia sẻ từ ứng dụng gửi. Tên nhóm do bạn nhập; chưa xác minh nguồn Zalo, chưa được mã hóa đầu cuối.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Hủy')),
+        FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Sao lưu')),
+      ],
+    ));
+    if (!mounted || approved != true || busy || session != requestedSession ||
+        account?.email != targetEmail || group.trim() != chosenGroup) return;
+    await pickAndBackup(shared: snapshot, approvedGroup: chosenGroup);
+  }
+
+  Future<void> discardShared() async {
+    if (busy || selectedShareIds.isEmpty) return;
+    final ids = selectedShareIds.toList();
+    final approved = await showDialog<bool>(context: context, builder: (dialogContext) => AlertDialog(
+      title: const Text('Bỏ bản tiếp nhận cục bộ?'),
+      content: Text('Bỏ ${ids.length} mục đang tiếp nhận, kể cả mục chưa sao lưu. '
+          'Không xóa nội dung gốc Zalo hay bản sao lưu trên Drive.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Hủy')),
+        FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Bỏ bản tiếp nhận')),
+      ],
+    ));
+    if (!mounted || approved != true || busy) return;
+    setState(() => busy = true);
+    try {
+      await _shareChannel.invokeMethod<int>('discard', ids);
+      await refreshInbox();
+    } catch (_) {
+      if (mounted) setState(() => inboxNotice = 'Không bỏ hết bản tiếp nhận; hãy làm mới.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   // Never restore a global cached index before Google account verification.
   // Drive is the source of truth for the currently authenticated account.
   @override
   void dispose() {
     session++;
+    if (Platform.isAndroid) _shareChannel.setMethodCallHandler(null);
     activeClient?.close();
     super.dispose();
   }
@@ -178,7 +269,7 @@ class _HomePageState extends State<HomePage> {
     if (!mounted || requestedSession != session) return;
     setState(() { records = found; pendingUploads = pendingFound; });
   }
-  Future<void> pickAndBackup() async {
+  Future<void> pickAndBackup({List<Map<String, dynamic>>? shared, String? approvedGroup}) async {
     if (busy || !connected || api == null || folderId == null) {
       if (mounted) setState(() => status = 'Hãy kết nối Google Drive trước');
       return;
@@ -190,13 +281,15 @@ class _HomePageState extends State<HomePage> {
     final targetFolder = folderId!;
     setState(() => busy = true);
     try {
-      final selected = await FilePicker.pickFiles();
+      final selected = shared == null
+          ? (await FilePicker.pickFiles()).map((p) => (path: p.path, name: p.name)).toList()
+          : shared.map((p) => (path: p['path'] as String?, name: p['name'] as String)).toList();
       if (selected.isEmpty || !mounted || requestedSession != session) return;
       // Another device might have uploaded since our last local sync.
       await syncDriveIndex(expectedSession: requestedSession);
       if (!mounted || requestedSession != session) return;
       int uploaded = 0, skipped = 0, inaccessible = 0, otherGroupDuplicates = 0;
-      final trimmedGroup = group.trim();
+      final trimmedGroup = (approvedGroup ?? group).trim();
       final backupGroup = trimmedGroup.isEmpty
           ? 'Chưa phân nhóm'
           : trimmedGroup.substring(0, trimmedGroup.length > 120 ? 120 : trimmedGroup.length);
@@ -375,7 +468,7 @@ class _HomePageState extends State<HomePage> {
     // Scroll the entire settings area on small phones. A fixed Column with
     // Expanded at the bottom previously overflowed short screens/keyboards.
     body: SafeArea(child: ListView(padding: const EdgeInsets.all(16), children: [
-      const Text('Kho sao lưu Google Drive', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      const Text('Sao lưu dữ liệu Zalo lên Google Drive', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
       const SizedBox(height: 8), Text(status),
       if (googleWebClientId.isEmpty)
         const Padding(
@@ -388,7 +481,46 @@ class _HomePageState extends State<HomePage> {
       const SizedBox(height: 8), OutlinedButton.icon(onPressed: busy || api == null ? null : () async { setState(() => busy = true); try { await syncDriveIndex(); if (mounted) setState(() => status = 'Đã đồng bộ ${records.length} file từ Drive'); } catch (e) { if (mounted) setState(() => status = 'Đồng bộ thất bại. Kiểm tra mạng rồi thử lại.'); } finally { if (mounted) setState(() => busy = false); } }, icon: const Icon(Icons.sync), label: const Text('Đồng bộ danh sách từ Drive')),
       const SizedBox(height: 8), if (connected) TextButton.icon(onPressed: busy ? null : () async { ++session; activeClient?.close(); activeClient = null; if (mounted) setState(() { account = null; api = null; folderId = null; connected = false; records = []; pendingUploads = 0; lastRestoredFile = null; status = 'Đã ngắt kết nối'; }); try { await signIn.signOut(); } catch (_) { if (mounted) setState(() => status = 'Đã xóa phiên trong ứng dụng; chưa xác nhận đăng xuất Google.'); } }, icon: const Icon(Icons.logout), label: const Text('Ngắt kết nối')),
       const SizedBox(height: 12), TextFormField(initialValue: group, decoration: const InputDecoration(labelText: 'Tên nhóm / công trình', border: OutlineInputBorder()), onChanged: (v) => group = v.trim().isEmpty ? 'Chưa phân nhóm' : v.trim()),
-      const SizedBox(height: 12), FilledButton.icon(onPressed: busy ? null : pickAndBackup, icon: const Icon(Icons.cloud_upload), label: const Text('Chọn file và sao lưu')),
+      if (Platform.isAndroid) ...[
+        const SizedBox(height: 16),
+        const Text('Nhận dữ liệu từ Zalo', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+        const Text('Trong Zalo, chọn nội dung → Chia sẻ sang ứng dụng khác → HNL Zalo Manager Pro (nếu Zalo hỗ trợ). Không tự đọc cuộc trò chuyện.'),
+        Text('Hộp tiếp nhận: ${shareInbox.length} mục • $inboxNotice'),
+        if (shareInbox.isNotEmpty) ...[
+          const Text('Chỉ chọn những mục thuộc cùng nhóm Zalo. Nhập đúng tên nhóm ở trên.'),
+          TextButton(
+            onPressed: busy ? null : () => setState(() {
+              if (selectedShareIds.length == shareInbox.length) {
+                selectedShareIds.clear();
+              } else {
+                selectedShareIds.addAll(shareInbox.map((item) => item['id'] as String));
+              }
+            }),
+            child: Text(selectedShareIds.length == shareInbox.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả'),
+          ),
+          for (final item in shareInbox)
+            CheckboxListTile(
+              dense: true,
+              value: selectedShareIds.contains(item['id']),
+              onChanged: busy ? null : (value) => setState(() {
+                final id = item['id'] as String;
+                if (value == true) {
+                  selectedShareIds.add(id);
+                } else {
+                  selectedShareIds.remove(id);
+                }
+              }),
+              title: Text(safeFileName(item['name'] as String), maxLines: 2, overflow: TextOverflow.ellipsis),
+              subtitle: Text('${((item['size'] as int) / 1048576).toStringAsFixed(2)} MB • Bản tiếp nhận cục bộ'),
+            ),
+        ],
+        OutlinedButton.icon(onPressed: busy ? null : refreshInbox, icon: const Icon(Icons.refresh), label: const Text('Làm mới hộp tiếp nhận')),
+        FilledButton.icon(onPressed: busy || !connected || selectedShareIds.isEmpty ? null : backupShared,
+          icon: const Icon(Icons.cloud_upload), label: const Text('Sao lưu dữ liệu chia sẻ theo nhóm')),
+        TextButton(onPressed: busy || selectedShareIds.isEmpty ? null : discardShared, child: const Text('Bỏ bản tiếp nhận cục bộ')),
+        const Text('Giới hạn thử nghiệm: 20 mục, 256 MiB/mục, 512 MiB tổng. Bản tiếp nhận được giữ riêng trên máy đến khi bạn chủ động bỏ; chưa mã hóa đầu cuối.'),
+      ],
+      const SizedBox(height: 12), OutlinedButton.icon(onPressed: busy ? null : () => pickAndBackup(), icon: const Icon(Icons.folder_open), label: const Text('Nhập file Zalo đã tải về (phụ)')),
       const SizedBox(height: 16), Text('Danh sách sao lưu hợp lệ (${records.length})', style: const TextStyle(fontWeight: FontWeight.bold)),
       Text('Dung lượng dữ liệu HNL đã lập chỉ mục: ${(records.fold<int>(0, (sum, r) => sum + (r['size'] as int)) / 1048576).toStringAsFixed(2)} MB', style: const TextStyle(fontSize: 12)),
       if (pendingUploads > 0)

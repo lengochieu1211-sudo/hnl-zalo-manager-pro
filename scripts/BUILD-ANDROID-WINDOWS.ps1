@@ -9,6 +9,10 @@ flutter create --platforms=android --org=vn.hnl --project-name=hnl_zalo_manager 
 if ($LASTEXITCODE -ne 0) { throw 'flutter create failed' }
 python scripts/prepare_android.py
 if ($LASTEXITCODE -ne 0) { throw 'manifest configuration failed' }
+python scripts/prepare_zalo_share.py
+if ($LASTEXITCODE -ne 0) { throw 'Android share receiver configuration failed' }
+python scripts/test_zalo_share.py
+if ($LASTEXITCODE -ne 0) { throw 'Android share receiver test failed' }
 python scripts/check_source.py
 if ($LASTEXITCODE -ne 0) { throw 'source invariant checks failed' }
 python scripts/test_prepare_android.py
