@@ -1,6 +1,12 @@
 name: HNL Zalo Android APK TEST
 on:
   workflow_dispatch:
+    inputs:
+      oauth_test:
+        description: Require configured OAuth and registered signing certificate (DEV only)
+        type: boolean
+        default: true
+        required: true
   push:
     branches: [dev]
   pull_request:
@@ -11,6 +17,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   android-test:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -32,34 +39,86 @@ jobs:
           python3 scripts/check_source.py
           python3 scripts/test_prepare_android.py
           python3 scripts/test_backup_contract.py
+          python3 scripts/test_verify_apk_identity.py
       - name: Install dependencies
         run: flutter pub get
       - name: Analyze
         run: flutter analyze
       - name: Test
         run: flutter test
-      - name: Build debug APK (test only; OAuth still requires Android SHA-1)
+      # OAuth for HNL Zalo MUST use the same signing certificate in every DEV
+      # build. A fresh ubuntu-latest runner creates a different debug keystore.
+      # Never store any keystore in this public repository or upload to artifacts.
+      - name: Validate HNL Zalo OAuth and restore stable TEST signing
+        if: github.ref == 'refs/heads/dev' && ((github.event_name == 'push' && vars.HNL_ZALO_OAUTH_TEST_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.oauth_test))
         env:
+          HNL_ZALO_PROJECT_NUMBER: ${{ vars.HNL_ZALO_PROJECT_NUMBER }}
           HNL_GOOGLE_WEB_CLIENT_ID: ${{ vars.HNL_GOOGLE_WEB_CLIENT_ID }}
-        run: flutter build apk --debug --dart-define=HNL_GOOGLE_WEB_CLIENT_ID="$HNL_GOOGLE_WEB_CLIENT_ID"
-      - name: Record APK SHA-256
-        env:
-          HNL_GOOGLE_WEB_CLIENT_ID: ${{ vars.HNL_GOOGLE_WEB_CLIENT_ID }}
+          HNL_ZALO_TEST_DEBUG_KEYSTORE_B64: ${{ secrets.HNL_ZALO_TEST_DEBUG_KEYSTORE_B64 }}
+          HNL_ZALO_TEST_ANDROID_SHA1: ${{ vars.HNL_ZALO_TEST_ANDROID_SHA1 }}
+        shell: bash
         run: |
+          set -euo pipefail
+          if [ -z "$HNL_GOOGLE_WEB_CLIENT_ID" ]; then
+            echo '::error::Missing HNL_GOOGLE_WEB_CLIENT_ID for requested OAuth TEST.'
+            exit 1
+          fi
+          if [[ ! "$HNL_ZALO_PROJECT_NUMBER" =~ ^[1-9][0-9]*$ ]] ||
+             [[ ! "$HNL_GOOGLE_WEB_CLIENT_ID" =~ ^${HNL_ZALO_PROJECT_NUMBER}-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$ ]]; then
+            echo '::error::Check HNL Zalo project number and Web client ID.'
+            exit 1
+          fi
+          if [ -z "$HNL_ZALO_TEST_DEBUG_KEYSTORE_B64" ]; then
+            echo '::error::Missing HNL_ZALO_TEST_DEBUG_KEYSTORE_B64: refusing OAuth build with ephemeral SHA-1.'
+            exit 1
+          fi
+          expected=$(printf %s "$HNL_ZALO_TEST_ANDROID_SHA1" | tr -d : | tr A-F a-f)
+          if [[ ! "$expected" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::Missing or invalid registered Android SHA-1.'
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          chmod 700 "$HOME/.android"
+          printf '%s' "$HNL_ZALO_TEST_DEBUG_KEYSTORE_B64" | base64 --decode > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          keytool -exportcert -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android -keypass android -file "$RUNNER_TEMP/hnl-zalo-test-cert.der"
+          actual=$(sha1sum "$RUNNER_TEMP/hnl-zalo-test-cert.der" | cut -d' ' -f1)
+          if [[ "$actual" != "$expected" ]]; then
+            echo '::error::Keystore certificate does not match registered Android SHA-1.'
+            exit 1
+          fi
+          echo 'Stable OAuth TEST signing configured.'
+      - name: Build debug APK (HNL Zalo OAuth TEST requires registered Android SHA-1)
+        env:
+          HNL_GOOGLE_WEB_CLIENT_ID: ${{ github.ref == 'refs/heads/dev' && ((github.event_name == 'push' && vars.HNL_ZALO_OAUTH_TEST_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.oauth_test)) && vars.HNL_GOOGLE_WEB_CLIENT_ID || '' }}
+        run: flutter build apk --debug --dart-define=HNL_GOOGLE_WEB_CLIENT_ID="$HNL_GOOGLE_WEB_CLIENT_ID"
+      - name: Verify actual APK identity and record SHA-256
+        env:
+          HNL_GOOGLE_WEB_CLIENT_ID: ${{ github.ref == 'refs/heads/dev' && ((github.event_name == 'push' && vars.HNL_ZALO_OAUTH_TEST_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.oauth_test)) && vars.HNL_GOOGLE_WEB_CLIENT_ID || '' }}
+          HNL_ZALO_TEST_ANDROID_SHA1: ${{ github.ref == 'refs/heads/dev' && ((github.event_name == 'push' && vars.HNL_ZALO_OAUTH_TEST_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.oauth_test)) && vars.HNL_ZALO_TEST_ANDROID_SHA1 || '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$sdk"
+          signer=$(find "$sdk/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          test -n "$signer"
+          aapt="$(dirname "$signer")/aapt"
+          test -x "$aapt"
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/hnl-apk-certs.txt"
+          "$aapt" dump badging "$apk" > "$RUNNER_TEMP/hnl-apk-badging.txt"
+          python3 scripts/verify_apk_identity.py "$RUNNER_TEMP/hnl-apk-certs.txt" "$RUNNER_TEMP/hnl-apk-badging.txt" "$HNL_ZALO_TEST_ANDROID_SHA1"
           cd build/app/outputs/flutter-apk
+          cp "$RUNNER_TEMP/hnl-apk-certs.txt" DEBUG-SIGNING-FINGERPRINTS.txt
+          grep '^package:' "$RUNNER_TEMP/hnl-apk-badging.txt" > APK-PACKAGE.txt
           sha256sum app-debug.apk > SHA256SUMS.txt
           echo "HEAD=${GITHUB_SHA}" > BUILD-METADATA.txt
           echo "RUN=${GITHUB_RUN_ID}" >> BUILD-METADATA.txt
           if [ -n "$HNL_GOOGLE_WEB_CLIENT_ID" ]; then
-            echo "APK=UNVERIFIED_DEBUG_TEST; OAUTH_ID_CONFIGURED; ANDROID_SHA1_NOT_RUNTIME_TESTED" >> BUILD-METADATA.txt
+            echo "APK=OAUTH_ZALO_CONFIGURED; SIGNING_SHA1_MATCHED; ANDROID_RUNTIME_PENDING" >> BUILD-METADATA.txt
           else
-            echo "APK=UNVERIFIED_DEBUG_TEST; GOOGLE_OAUTH_NOT_CONFIGURED" >> BUILD-METADATA.txt
-          fi
-          if [ -f "$HOME/.android/debug.keystore" ]; then
-            keytool -list -v -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android -keypass android \
-              | grep -E 'SHA1:|SHA256:' > DEBUG-SIGNING-FINGERPRINTS.txt
-          else
-            echo 'DEBUG_KEYSTORE_NOT_FOUND' > DEBUG-SIGNING-FINGERPRINTS.txt
+            echo "APK=UI_ONLY_DEBUG_TEST; GOOGLE_OAUTH_NOT_CONFIGURED" >> BUILD-METADATA.txt
           fi
       - name: Upload test APK and hashes
         uses: actions/upload-artifact@v4
@@ -70,5 +129,6 @@ jobs:
             build/app/outputs/flutter-apk/SHA256SUMS.txt
             build/app/outputs/flutter-apk/BUILD-METADATA.txt
             build/app/outputs/flutter-apk/DEBUG-SIGNING-FINGERPRINTS.txt
+            build/app/outputs/flutter-apk/APK-PACKAGE.txt
           if-no-files-found: error
           retention-days: 14
